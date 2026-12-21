@@ -1,14 +1,28 @@
+// Build, release, deployment and power control across both repositories.
 model {
-  github.infra_repo -> esdege.azure.platform.core.runners 'Manual releases, optional PR plans and scheduled power operations'
-  github.app_repo -> esdege.azure.platform.core.runners 'Builds and deploys user-code releases in separate runner pools'
-  esdege.azure.platform.core.runners -> esdege.entra 'GitHub OIDC to separate operation identities'
-  esdege.azure.platform.core.runners -> esdege.azure.platform.core.runner_vault 'Obtains scoped GitHub App credentials privately'
-  esdege.azure.platform.core.runners -> esdege.azure.platform.core.runner_registry 'Pulls the pinned runner image'
-  esdege.azure.platform.core.runners -> esdege.azure.platform.core.state 'Locks layer state; power identity accesses only its hold container'
-  esdege.azure.platform.core.runners -> esdege.azure.acr_tasks 'Submits archived source for builds, checks and scans'
-  esdege.azure.acr_tasks -> esdege.azure.platform.core.runner_registry 'Publishes validated runner images and SBOMs'
-  esdege.azure.acr_tasks -> esdege.azure.platform.etl.app_registry 'Publishes validated images, caches and OCI bundles'
-  esdege.azure.platform.core.runners -> esdege.azure.platform.etl.app_registry 'Publishes/selects release manifests and configuration bundles'
-  esdege.azure.platform.core.runners -> esdege.azure.platform.etl.aks 'Private API: Ansible, scoped Helm deployment, verification and power control'
-  esdege.azure.platform.core.runners -> esdege.azure.platform.etl.postgres 'Private database initialization and scheduled power control'
+  github.infra_repo -> github.hosted_checks 'Static checks on pull requests and master'
+  github.app_repo -> github.hosted_checks 'Pull request checks and master change selection'
+
+  github.infra_repo -> esdege.azure.platform.core.runners.platform_pool 'Manual releases and operations from master; scheduled power reconciliation'
+  github.app_repo -> esdege.azure.platform.core.runners.build_pool 'Master CI once Azure delivery is enabled'
+  github.app_repo -> esdege.azure.platform.core.runners.deploy_pool 'Deployment after successful master CI or by dispatch; maintenance'
+
+  esdege.azure.platform.core.runners -> esdege.entra 'GitHub OIDC to one identity per operation'
+  esdege.azure.platform.core.runners -> esdege.azure.platform.core.runner_vault 'Reads its own GitHub App key'
+  esdege.azure.platform.core.runners -> esdege.azure.platform.core.runner_registry 'Pulls the digest-pinned runner image'
+
+  esdege.azure.platform.core.runners.platform_pool -> esdege.azure.platform.core.state 'Reads and locks one layer per release'
+  esdege.azure.platform.core.runners.platform_pool -> esdege.azure.platform.core.power_control 'Reads and updates wakes and holds'
+  esdege.azure.platform.core.runners.platform_pool -> esdege.azure.acr_tasks 'Submits runner and control image builds'
+  esdege.azure.platform.core.runners.platform_pool -> esdege.azure.platform.etl.aks 'Private API: Ansible configuration, verification and power control'
+  esdege.azure.platform.core.runners.platform_pool -> esdege.azure.platform.etl.postgres 'Bootstraps database roles; starts and stops the server'
+
+  esdege.azure.platform.core.runners.build_pool -> esdege.azure.acr_tasks 'Submits archived source for checks, build, scan and SBOM'
+  esdege.azure.platform.core.runners.build_pool -> esdege.azure.platform.etl.app_registry 'Publishes the release bundle naming the image digest'
+  esdege.azure.acr_tasks -> esdege.azure.platform.core.runner_registry 'Publishes the scanned runner image and SBOM'
+  esdege.azure.acr_tasks -> esdege.azure.platform.etl.app_registry 'Publishes scanned images, SBOMs, configuration bundles and caches'
+
+  esdege.azure.platform.core.runners.deploy_pool -> esdege.azure.platform.etl.app_registry 'Pulls release and configuration bundles by digest'
+  esdege.azure.platform.core.runners.deploy_pool -> github.infra_repo 'Requests a deployment wake, then releases its own hold'
+  esdege.azure.platform.core.runners.deploy_pool -> esdege.azure.platform.etl.aks.code 'Private API: atomic Helm upgrade and verification'
 }

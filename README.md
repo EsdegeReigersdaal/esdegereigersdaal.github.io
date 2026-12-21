@@ -7,16 +7,20 @@ the architecture obscure.
 
 **Published diagrams:** <https://esdegereigersdaal.github.io/>
 
-The current model describes the DataOps production platform in Azure North Europe:
-self-hosted Dagster on private AKS, PostgreSQL for orchestration metadata, ADLS
-Gen2 and Azure Tables for data products, Fabric consumers, and private Container
-Apps runners with ACR Tasks for delivery. Production is the only active
-infrastructure environment.
+The current model describes the DataOps production platform in Azure North Europe
+and the pipelines that run on it: self-hosted Dagster on private AKS; five
+pipeline applications isolated from one another; PostgreSQL for run metadata;
+ADLS Gen2 and Azure Tables for data products; Fabric and other consumers; and
+private Container Apps runners with ACR Tasks for delivery. Production is the
+only infrastructure environment.
 
-See the [architecture reference](docs/dataops/C4.md) for ownership, network access,
-delivery, the power schedule, recovery limits and dated source evidence. Reviewed
-on **1 October 2026** against `dataops-infrastructure` commit
-[`7e504e3`](https://github.com/EsdegeReigersdaal/dataops-infrastructure/commit/7e504e32937621670d1c563258eff576fc17449c).
+See the [architecture reference](docs/dataops/C4.md) for ownership, run isolation,
+the pipeline applications and their data products, network access, delivery, the
+power schedule, recovery limits, and what is declared as opposed to verified.
+Reviewed on **21 December 2026** against `dataops-infrastructure` commit
+[`a1c3be5`](https://github.com/EsdegeReigersdaal/dataops-infrastructure/commit/a1c3be52733a730b512a0463ad54c17c2367f7a9)
+and `dataops-dagster` commit
+[`e24ee1e`](https://github.com/EsdegeReigersdaal/dataops-dagster/commit/e24ee1e85d7698f163dba65dced54adbd8609497).
 This is a documented snapshot, not a live Azure inventory.
 
 ## Repository layout

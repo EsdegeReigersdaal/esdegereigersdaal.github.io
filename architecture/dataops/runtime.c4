@@ -1,43 +1,56 @@
+// Dagster workloads on AKS, configured by Ansible. Pipeline applications are in
+// pipelines.c4.
 model {
   extend esdege.azure.platform.etl.aks {
-    ingress = service 'NGINX ingress' {
+    ui_proxy = service 'NGINX UI proxy' {
       icon tech:nginx
-      description 'Only public application ingress: TLS and source-IP allowlist on HTTPS; HTTP serves ACME challenges only; retired API returns 410'
+      description 'The only public entry. HTTPS terminates TLS and admits approved source addresses only; plain HTTP answers ACME challenges and nothing else.'
     }
     oauth = service 'oauth2-proxy' {
-      description 'Internal Entra sign-in and Data-Engineering group authorization; federation is active'
+      description 'Entra sign-in and allowed-group check behind the proxy. Federated token instead of a client secret; 15-minute session.'
+    }
+    certbot = service 'Certbot' {
+      description 'Nightly job that renews the certificate over HTTP-01 when it is due and patches the one Kubernetes TLS Secret it may touch. It has no Azure identity.'
     }
     webserver = service 'Dagster webserver' {
-      description 'Self-hosted UI/API in dagster-system; internal ClusterIP service'
+      description 'UI and API in dagster-system; accepts requests from oauth2-proxy only'
     }
     daemon = service 'Dagster daemon' {
-      description 'Self-hosted schedules, sensors and queued run coordination; launches Kubernetes Jobs during the processing window'
+      description 'Schedules, sensors and the run queue: five concurrent runs, one per concurrency pool. Its launcher places each run by the application its job definition names.'
     }
     code = service 'User-code server' {
-      description 'dataops-dagster definitions over internal gRPC; dagster-code namespace, resident Dagster pool; released separately by the application repository'
+      description 'The single dataops-dagster code location, served over gRPC from dagster-code on the Dagster pool. Released by the application repository; holds no application credentials.'
     }
-    jobs = service 'Run and step pods' {
-      description 'Data pipelines in dagster-code with workload identity; run Jobs use the codeworker pool, which scales from zero to three nodes'
+    egress = service 'Egress proxies' {
+      description 'One HTTPS proxy per namespace that allows the Entra sign-in host and the hosts declared for that namespace. Default-deny network policies make it the only route to public addresses.'
+    }
+    runs = service 'Application runs' {
+      description 'One Kubernetes Job per run on the codeworker pool. Each run lands in the namespace of its application and uses that identity and database principal.'
     }
   }
 
-  esdege.engineering -> ingress 'Opens Dagster over allowed HTTPS'
-  ingress -> oauth 'Forwards protected UI/API requests'
-  oauth -> esdege.entra 'Authenticates users and checks group membership'
-  oauth -> webserver 'Forwards authorized requests'
-  acme -> ingress 'Validates HTTP-01 challenges on port 80'
-  ingress -> esdege.azure.platform.etl.etl_vault 'Uses TLS material synchronized by CSI'
-  oauth -> esdege.azure.platform.etl.etl_vault 'Uses the synchronized cookie secret'
-  webserver -> code 'Loads definitions over gRPC'
-  daemon -> code 'Evaluates schedules and sensors over gRPC'
-  webserver -> esdege.azure.platform.etl.postgres 'Reads/writes Dagster metadata with workload identity'
-  daemon -> esdege.azure.platform.etl.postgres 'Coordinates runs with workload identity'
-  daemon -> jobs 'Launches Kubernetes run Jobs'
-  jobs -> esdege.azure.platform.etl.postgres 'Persists run and event metadata with workload identity'
-  jobs -> esdege.entra 'Exchanges projected workload tokens'
-  jobs -> sources 'Calls source APIs via AKS load-balancer egress'
-  jobs -> esdege.azure.platform.etl.etl_vault 'Reads approved runtime secrets over private access'
-  jobs -> esdege.azure.platform.etl.lake.files 'Writes extracts, snapshots and Delta publications'
-  jobs -> esdege.azure.platform.etl.lake.tables 'Publishes current state with per-table grants'
-  esdege.fabric -> esdege.azure.platform.etl.lake.files 'Reads via workspace identities and trusted workspace rules'
+  // User path and certificates
+  esdege.engineering -> esdege.azure.platform.etl.aks.ui_proxy 'Opens Dagster over allowlisted HTTPS'
+  esdege.azure.platform.etl.aks.ui_proxy -> esdege.azure.platform.etl.aks.oauth 'Forwards every UI and API request'
+  esdege.azure.platform.etl.aks.oauth -> esdege.entra 'Signs users in and checks group membership'
+  esdege.azure.platform.etl.aks.oauth -> esdege.azure.platform.etl.aks.webserver 'Forwards authorized requests'
+  esdege.azure.platform.etl.aks.certbot -> acme 'Requests and renews the certificate'
+  acme -> esdege.azure.platform.etl.aks.ui_proxy 'Validates HTTP-01 challenges on port 80'
+  esdege.azure.platform.etl.aks.certbot -> esdege.azure.platform.etl.aks.ui_proxy 'Updates the TLS Secret it serves'
+
+  // Orchestration
+  esdege.azure.platform.etl.aks.webserver -> esdege.azure.platform.etl.aks.code 'Loads definitions over gRPC'
+  esdege.azure.platform.etl.aks.daemon -> esdege.azure.platform.etl.aks.code 'Evaluates schedules and sensors over gRPC'
+  esdege.azure.platform.etl.aks.webserver -> esdege.azure.platform.etl.postgres 'Reads and writes run metadata with workload identity'
+  esdege.azure.platform.etl.aks.daemon -> esdege.azure.platform.etl.postgres 'Coordinates the run queue with workload identity'
+  esdege.azure.platform.etl.aks.daemon -> esdege.azure.platform.etl.aks.runs 'Launches each run as a Job in its application namespace'
+  esdege.azure.platform.etl.aks.runs -> esdege.azure.platform.etl.postgres 'Records its own runs as the application principal'
+  esdege.azure.platform.etl.aks.runs -> esdege.entra 'Exchanges a projected token for the application identity'
+  esdege.azure.platform.etl.aks.runs -> esdege.azure.platform.etl.aks.egress 'Sends public HTTPS through its namespace proxy'
+  esdege.azure.platform.etl.aks.egress -> sources 'Connects to declared hosts through AKS load-balancer egress'
+
+  // Consumers and operators of the data stores
+  esdege.fabric -> esdege.azure.platform.etl.lake.files 'Reads the whole account through workspace identities and trusted workspace rules'
+  esdege.engineering -> esdege.azure.platform.etl.lake.files 'Reads each filesystem through a group grant'
+  esdege.engineering -> esdege.azure.platform.etl.etl_vault 'Enters secret values without read access'
 }

@@ -25,8 +25,16 @@ specification {
       color green
     }
   }
+  element application {
+    notation 'Pipeline application: own identity, secrets and data scope'
+    style { color indigo }
+  }
+  element repository {
+    notation 'Source repository documented by this model'
+    style { color slate }
+  }
   element external {
-    notation 'Managed outside dataops-infrastructure'
+    notation 'Managed outside the DataOps repositories'
     style { color gray }
   }
 }

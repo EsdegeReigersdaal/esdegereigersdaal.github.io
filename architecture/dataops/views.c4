@@ -1,62 +1,118 @@
 views {
-  // Retain the three published route identifiers, including /view/confluxdb/.
+  // Retain the published route identifiers, including /view/confluxdb/.
   view index of esdege {
     title 'DataOps landscape'
-    description 'Production architecture reviewed 1 October 2026. DataOps processes source data; separately managed Fabric workspaces consume its publications.'
-    include engineering, analytics, departments, platform, esdege.fabric, sources
-    exclude platform.etl.monitor -> engineering
-    exclude platform.dw -> esdege.fabric
+    description 'Production architecture reviewed 21 December 2026. DataOps collects data from four source systems and publishes it for Fabric, salary administration and the Nachtzorg application.'
+    include engineering, analytics, departments, payroll, platform, esdege.fabric, nachtzorg, m365, sources
+    exclude platform -> engineering
+    exclude m365 -> engineering
+    exclude payroll -> sources
     include engineering -> platform with { title 'Operates the data platform' }
-    include platform -> sources with { title 'Retrieves source data' }
+    include platform -> sources with { title 'Reads source data; drives SDB procedures' }
     include esdege.fabric -> platform with { title 'Reads published data' }
+    include nachtzorg -> platform with { title 'Depends on night-duty authorisation' }
+    include platform -> m365 with { title 'Sends alerts and the salary import file' }
     autoLayout LeftRight
   }
 
   view azure of esdege.azure.platform {
     title 'C1 - Platform ownership'
-    description 'Production in North Europe. Core, Network and ETL own infrastructure; DW retains external Fabric metadata only. Ansible owns workload configuration.'
-    include core, network, etl, dw, esdege.fabric, github.infra_repo, github.app_repo
-    exclude etl.aks -> network.platform_vnet
+    description 'Production in North Europe. Three OpenTofu roots own the infrastructure: Core, Network and ETL. Ansible configures the workloads on AKS; dataops-dagster releases the pipeline code.'
+    include core, network, etl, esdege.fabric, github.infra_repo, github.app_repo
+    exclude core -> github.infra_repo
+    include core -> network with { title 'Provides the runner network and deployment identities' }
+    include network -> etl with { title 'Provides subnets, peering and private DNS' }
     include core -> etl with { title 'Deploys and operates workloads' }
+    include esdege.fabric -> etl with { title 'Reads published data' }
+    include github.infra_repo -> core with { title 'Releases, operations and power control' }
+    include github.app_repo -> core with { title 'Builds and deploys pipeline releases' }
     autoLayout LeftRight
   }
 
   view confluxdb of esdege.azure.platform {
     title 'C2 - DataOps production'
-    description 'Current platform at the original ConfluxDB diagram URL. Dagster is self-hosted; PostgreSQL holds orchestration metadata and the storage account holds data products.'
-    include aks, postgres, lake, etl_vault, app_registry, monitor, runners, esdege.fabric, sources, esdege.engineering
+    description 'The platform at the original ConfluxDB diagram URL. Dagster is self-hosted on private AKS; PostgreSQL holds only run metadata and one storage account holds the data products. Private runners configure, deploy and power the platform.'
+    include aks, postgres, lake, etl_vault, app_registry, monitor, runners, esdege.fabric, esdege.m365, sources, esdege.engineering
     exclude monitor -> esdege.engineering
-    include aks -> postgres with { title 'Stores orchestration metadata' }
+    exclude esdege.m365 -> esdege.engineering
+    exclude esdege.engineering -> lake
+    exclude esdege.engineering -> etl_vault
+    include aks -> postgres with { title 'Stores run metadata' }
     include aks -> lake with { title 'Publishes data products' }
-    include aks -> etl_vault with { title 'Uses runtime secrets and TLS material' }
+    include aks -> etl_vault with { title 'Reads per-application secrets' }
+    include aks -> sources with { title 'Calls source systems through allowlisting proxies' }
+    include aks -> esdege.m365 with { title 'Sends alerts and the salary import file' }
+    include esdege.engineering -> aks with { title 'Opens Dagster over allowlisted HTTPS' }
+    include runners -> aks with { title 'Private API: configuration, deployment and power control' }
+    include runners -> postgres with { title 'Bootstraps roles; starts and stops the server' }
+    include runners -> app_registry with { title 'Publishes and selects releases' }
     autoLayout LeftRight
   }
 
   view dagster of esdege.azure.platform.etl.aks {
-    title 'C3 - Dagster runtime'
-    description 'NGINX, oauth2-proxy, webserver and daemon run in dagster-system. User code and Jobs run in dagster-code. The control services and code server use the Dagster pool; run Jobs use the codeworker pool.'
-    include esdege.engineering, ingress, oauth, webserver, daemon, code, jobs, esdege.azure.platform.etl.postgres, esdege.entra
+    title 'C3 - Dagster runtime on AKS'
+    description 'The proxy, oauth2-proxy, Certbot, webserver and daemon run in dagster-system; the code server runs in dagster-code. Each run is a Job in the namespace of its application, with its own identity, database principal and egress proxy. Control services use the Dagster pool; runs use the codeworker pool.'
+    include esdege.engineering, ui_proxy, oauth, certbot, webserver, daemon, code, egress, esdege.azure.platform.etl.aks.runs, esdege.azure.platform.etl.postgres, esdege.entra, acme, sources
+    exclude esdege.azure.platform.etl.aks.runs -> sources
+    autoLayout TopBottom
+  }
+
+  view pipelines of esdege.azure.platform.etl.aks.runs {
+    title 'Pipeline applications'
+    description 'The five applications in dataops-dagster. Every job names a boundary; the launcher runs it under that boundary alone. Only SDB changes its source. Every schedule and sensor is stopped by default and started by an operator.'
+    include esdege.azure.platform.etl.aks.runs, esdege.azure.platform.etl.aks.runs.*, sources, sources.*, esdege.azure.platform.etl.lake.files, esdege.azure.platform.etl.lake.tables, esdege.m365, esdege.payroll, esdege.fabric, esdege.nachtzorg
     autoLayout LeftRight
   }
 
   view data of esdege.azure.platform.etl.lake {
-    title 'Data products and Fabric'
-    description 'Native Tables and ADLS files are distinct publications. Fabric reads ADLS, including Delta tables through shortcuts; Blob access does not grant native Table access.'
-    include sources, esdege.azure.platform.etl.aks.jobs, files, tables, esdege.fabric, esdege.analytics, esdege.azure.platform.etl.etl_vault
+    title 'Data products and access'
+    description 'Native Tables and ADLS files are separate publications. Applications write only their declared directories and tables. Fabric reads ADLS, including Delta tables through shortcuts; that access does not reach the native Tables.'
+    include esdege.azure.platform.etl.aks.runs, files, tables, esdege.fabric, esdege.analytics, esdege.nachtzorg, esdege.engineering, esdege.azure.platform.etl.etl_vault
+    include esdege.azure.platform.etl.aks.runs -> files with { title 'Writes declared directories in raw and curated' }
+    include esdege.azure.platform.etl.aks.runs -> tables with { title 'SDB production replaces both tables' }
+    include esdege.azure.platform.etl.aks.runs -> esdege.azure.platform.etl.etl_vault with { title 'Each application reads only its own named secrets' }
     autoLayout LeftRight
   }
 
   view delivery of esdege.azure.platform.core {
     title 'Build and delivery'
-    description 'Hosted PR checks have no Azure credentials. Private ACA runners execute privileged work with OIDC; ACR Tasks performs builds. Infrastructure/Ansible releases are manual; application delivery can follow successful master CI.'
-    include github.infra_repo, github.app_repo, github.hosted_checks, runners, esdege.azure.acr_tasks, runner_registry, esdege.azure.platform.etl.app_registry, state, runner_vault, esdege.azure.platform.etl.aks
+    description 'GitHub-hosted checks hold no Azure credentials. Private runners do privileged work with GitHub OIDC and ACR Tasks builds the images. Infrastructure and Ansible releases are dispatched by hand from master; a pipeline release can deploy after successful master CI.'
+    include github.infra_repo, github.app_repo, github.hosted_checks, runners, platform_pool, build_pool, deploy_pool, esdege.azure.acr_tasks, runner_registry, esdege.azure.platform.etl.app_registry, state, runner_vault, esdege.azure.platform.etl.aks, esdege.entra
+    exclude esdege.azure.platform.etl.aks -> esdege.azure.platform.etl.app_registry
+    exclude esdege.azure.platform.etl.aks -> esdege.entra
+    autoLayout LeftRight
+  }
+
+  view power of esdege.azure.platform.core {
+    title 'Power schedule'
+    description 'Compute runs nightly. GitHub cron reconciles the schedule through the platform pool, which starts PostgreSQL and AKS at 23:00, runs the daemon from 23:30 to 06:00 Europe/Amsterdam, then stops once no work is left. Operator wakes and two-hour holds, taken by deployments from either repository, extend availability.'
+    include esdege.engineering, github.infra_repo, github.app_repo, platform_pool, deploy_pool, power_control, esdege.azure.platform.etl.aks, esdege.azure.platform.etl.postgres
+    exclude esdege.engineering -> esdege.azure.platform.etl.aks
+    exclude esdege.engineering -> github.app_repo
+    exclude esdege.azure.platform.etl.aks -> esdege.azure.platform.etl.postgres
+    include esdege.engineering -> github.infra_repo with { title 'Dispatches manual wakes and stops' }
+    include github.infra_repo -> platform_pool with { title 'Hourly cron and dispatch run the power controller' }
+    include platform_pool -> esdege.azure.platform.etl.aks with { title 'Starts and stops the cluster; scales daemon, webserver and proxy' }
+    include platform_pool -> esdege.azure.platform.etl.postgres with { title 'Starts first; stops after the cluster' }
+    include deploy_pool -> esdege.azure.platform.etl.aks with { title 'Deploys once the cluster is awake' }
+    include github.app_repo -> deploy_pool with { title 'Deployment needs the cluster online' }
     autoLayout LeftRight
   }
 
   view networking of esdege.azure.platform.network {
     title 'Network and access'
-    description 'Private AKS API and peered runner/platform networks. PostgreSQL uses a delegated subnet; storage and vaults use private endpoints. NGINX is public with TLS, source filtering and Entra sign-in. Registries remain authenticated public endpoints.'
-    include esdege.engineering, esdege.azure.platform.etl.aks.ingress, esdege.azure.platform.etl.aks.oauth, esdege.entra, acme, esdege.azure.platform.core.runners, platform_vnet, private_dns, esdege.azure.platform.etl.postgres, esdege.azure.platform.core.state, esdege.azure.platform.etl.etl_vault
+    description 'The AKS API and PostgreSQL are private; storage and vaults use private endpoints, with approved operator addresses until people have a private path. The runner and platform networks are peered. Public entry is limited to the allowlisted Dagster UI and the ACME challenge port. Both registries are authenticated public endpoints.'
+    include esdege.engineering, esdege.fabric, acme, esdege.azure.platform.core.runner_vnet, esdege.azure.platform.core.runners, esdege.azure.platform.core.state, esdege.azure.platform.core.runner_vault, platform_vnet, private_dns, esdege.azure.platform.etl.aks, esdege.azure.platform.etl.aks.ui_proxy, esdege.azure.platform.etl.postgres, esdege.azure.platform.etl.lake, esdege.azure.platform.etl.etl_vault
+    exclude esdege.azure.platform.etl.aks -> esdege.azure.platform.etl.postgres
+    exclude esdege.azure.platform.etl.aks -> esdege.azure.platform.etl.lake
+    exclude esdege.azure.platform.etl.aks -> esdege.azure.platform.etl.etl_vault
+    exclude esdege.azure.platform.core.runners -> esdege.azure.platform.core.state
+    exclude esdege.azure.platform.core.runners -> esdege.azure.platform.core.runner_vault
+    include esdege.azure.platform.core.runners -> esdege.azure.platform.etl.aks with { title 'Private API over the peering' }
+    include esdege.azure.platform.core.runners -> esdege.azure.platform.etl.postgres with { title 'Private connection over the peering' }
+    include esdege.fabric -> esdege.azure.platform.etl.lake with { title 'Trusted workspace rules on the storage firewall' }
+    include esdege.engineering -> esdege.azure.platform.etl.lake with { title 'Approved addresses only' }
+    include esdege.engineering -> esdege.azure.platform.etl.etl_vault with { title 'Approved addresses only' }
     autoLayout LeftRight
   }
 }

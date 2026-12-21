@@ -1,5 +1,7 @@
-// Reviewed 2026-10-01 against dataops-infrastructure master at
-// 7e504e32937621670d1c563258eff576fc17449c. See docs/dataops/C4.md for evidence.
+// Reviewed 2026-12-21 against
+//   dataops-infrastructure master a1c3be52733a730b512a0463ad54c17c2367f7a9
+//   dataops-dagster        master e24ee1e85d7698f163dba65dced54adbd8609497
+// See docs/dataops/C4.md for evidence and for what is declared rather than verified.
 model {
   esdege = organization 'Esdege-Reigersdaal' {
     engineering = actor 'Data Engineering' {
@@ -11,38 +13,59 @@ model {
     departments = actor 'Other departments' {
       description 'Request data products and business intelligence'
     }
+    payroll = actor 'Salary administration' {
+      description 'Receives the monthly salary import file and loads it into AFAS by hand'
+    }
     azure = system 'Azure - North Europe' {
       icon tech:azure
       platform = system 'DataOps production' {
-        description 'Production is the only active infrastructure environment. OpenTofu, Ansible and private CI runners operate the platform.'
+        description 'The only infrastructure environment. OpenTofu, Ansible and private CI runners operate it; dataops-dagster supplies the pipelines.'
       }
       acr_tasks = service 'ACR Tasks' {
-        description 'Azure-managed image builds, validation and scans; execution is outside the private runner environment'
+        description 'Azure-managed runs that check, build, scan and publish images from archived source. Docker does not run on the private runners.'
         icon azure:container-registries
       }
     }
     fabric = external 'Microsoft Fabric' {
-      description 'Existing analytics workspaces, including ConfluxDB. Workspace identities read ADLS; capacity, workspaces and content are managed separately.'
+      description 'Two existing workspaces, one of them ConfluxDB, read ADLS through workspace identities and shortcuts. Capacity, workspaces and content are managed separately.'
+    }
+    nachtzorg = external 'Nachtzorg application' {
+      description 'Named consumer of the night-duty authorisation publication. How it reads is outside these repositories.'
     }
     entra = external 'Microsoft Entra ID' {
-      description 'User sign-in, GitHub OIDC and AKS workload identity. Application registrations are managed separately.'
+      description 'User sign-in, GitHub OIDC federation and workload identity. Application registrations are managed separately.'
       icon azure:entra-managed-identities
+    }
+    m365 = external 'Microsoft 365' {
+      description 'An operations mailbox reached through Microsoft Graph, and a Teams channel behind a Workflows webhook'
     }
   }
 
   sources = external 'Source systems' {
-    description 'External APIs, including SDB; pipelines initiate outbound requests'
+    description 'Four vendor-hosted systems. Pipelines open every connection; no source calls in.'
+    sdb = external 'SDB' {
+      description 'Workforce planning. REST plus an event stream for progress. Pipelines also start calculations, close months and generate exports and reports here. It keeps processing a realisation after reporting it complete, so the monthly export waits two hours.'
+    }
+    afas = external 'AFAS' {
+      description 'ERP. Read-only connector queries with an OAuth client. It admits only the outbound address of the cluster.'
+    }
+    frank = external 'Everybody Frank' {
+      description 'Employee survey service. Read-only REST with token sign-in.'
+    }
+    smartwheels = external 'Smartwheels' {
+      description 'Client transport service. Read-only REST over mutual TLS.'
+    }
   }
   github = external 'GitHub' {
     icon tech:github
-    infra_repo = external 'dataops-infrastructure' {
-      description 'OpenTofu, Ansible and platform operations. Infrastructure and Ansible releases are manually dispatched from master.'
+    infra_repo = repository 'dataops-infrastructure' {
+      description 'One configuration directory read by OpenTofu, Ansible and the operations package, plus the runner and control images. Merging deploys nothing: releases and operations are dispatched from master. Only the scheduled power run follows master by itself.'
     }
-    app_repo = external 'dataops-dagster' {
-      description 'User-code images and Helm releases. Successful master CI can trigger automatic application deployment.'
+    app_repo = repository 'dataops-dagster' {
+      description 'Pipeline code for one Dagster code location, its image and Helm release. A successful master build can deploy itself.'
     }
-    hosted_checks = external 'Hosted PR checks' {
-      description 'Static validation without Azure credentials. Optional same-repository infrastructure plans use private ACA runners.'
+    hosted_checks = external 'GitHub-hosted checks' {
+      description 'Linting, tests, template rendering and trial image builds without Azure credentials. Nothing is published from here.'
     }
   }
   acme = external 'ACME certificate authority' {
@@ -52,8 +75,10 @@ model {
   departments -> engineering 'Requests data products'
   departments -> analytics 'Requests reporting'
   analytics -> fabric 'Analyses published datasets'
-  engineering -> infra_repo 'Maintains and dispatches operations'
-  engineering -> app_repo 'Develops and releases pipelines'
-  infra_repo -> hosted_checks 'Validates pull requests'
-  app_repo -> hosted_checks 'Validates pull requests'
+  engineering -> infra_repo 'Maintains; dispatches releases and operations'
+  engineering -> app_repo 'Develops pipelines; merges to release'
+  nachtzorg -> esdege.azure.platform.etl.lake.tables 'Depends on the authorisation snapshot; access is not declared here'
+  m365 -> payroll 'Delivers the salary import file'
+  m365 -> engineering 'Delivers failure alerts'
+  payroll -> sources.afas 'Imports the file by hand'
 }

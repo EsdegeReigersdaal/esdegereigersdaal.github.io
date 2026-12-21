@@ -1,82 +1,106 @@
+// Azure resources by owning OpenTofu root. Workloads inside AKS are in runtime.c4;
+// delivery and power relationships are in delivery.c4.
 model {
   extend esdege.azure.platform {
-    core = group 'Core - state and CI' {
-      description 'Owns state, CI identities, grants and runners across the IaC and runner resource groups'
-      runners = service 'Private ACA runners' {
+    core = group 'Core - state, identities and CI' {
+      description 'OpenTofu root core: state storage, GitHub OIDC identities, cross-layer grants, custom roles, the runner network and the runners'
+      runners = service 'Private CI runners' {
         icon azure:container-apps-environments
-        description 'Ephemeral Container Apps Jobs for infrastructure operations, Dagster deployment and isolated application builds; scale to zero'
+        description 'Ephemeral Container Apps Jobs in an internal environment. They start from zero for queued GitHub jobs, polled every 15 seconds, and register through GitHub Apps.'
+        platform_pool = service 'Platform operations pool' {
+          description 'Serves dataops-infrastructure: releases, Dagster operations, acceptance runs, image builds and power control. Up to six runners at once; production jobs run one at a time from a single queue.'
+        }
+        build_pool = service 'Application build pool' {
+          description 'Serves dataops-dagster master CI. Up to two concurrent jobs.'
+        }
+        deploy_pool = service 'Application deployment pool' {
+          description 'Serves dataops-dagster deployment and maintenance. Up to six concurrent jobs.'
+        }
       }
       runner_registry = storage 'Runner registry' {
         icon azure:container-registries
-        description 'Basic ACR; authenticated public endpoint; pinned runner images, caches and SBOMs'
+        description 'Basic ACR with an authenticated public endpoint: the digest-pinned runner image, its build cache and SBOM'
       }
       runner_vault = service 'Runner Key Vault' {
         icon azure:key-vaults
-        description 'GitHub App keys; private endpoint with a temporary operator firewall exception'
+        description 'GitHub App keys for runner registration and deployment power requests. Private endpoint plus one approved operator address. One named operator enters keys and cannot read them back.'
       }
       state = storage 'OpenTofu state' {
         icon azure:storage-accounts
-        description 'Private ZRS Blob storage; versioning and 30-day soft deletion. Power holds use a separate container in this account.'
+        description 'Private-only ZRS Blob storage with versioning and 30-day soft delete. One container per layer; each apply identity reaches only its own.'
+      }
+      power_control = storage 'Power control document' {
+        icon azure:storage-accounts
+        description 'One document in its own container of the state account: manual wakes and deployment holds. Only the power identity reads and writes it.'
+      }
+      runner_vnet = service 'Runner VNet' {
+        icon azure:virtual-networks
+        description 'Delegated Container Apps subnet for the runners and a private-endpoint subnet for state and the runner vault'
       }
     }
     network = group 'Network' {
-      description 'Platform VNet, delegated subnets, peering and private DNS; the runner VNet is owned by Core'
+      description 'OpenTofu root network: platform VNet, subnets, peering with the Core-owned runner VNet, and private DNS'
       platform_vnet = service 'Platform VNet' {
         icon azure:virtual-networks
-        description 'AKS system and workload subnets, PostgreSQL delegated subnet and private endpoint subnet'
+        description 'AKS system and Dagster node subnets, a delegated PostgreSQL subnet and a private-endpoint subnet. No NAT gateway, firewall, Bastion or VPN gateway is declared.'
       }
       private_dns = service 'Private DNS' {
         icon azure:dns-zones
-        description 'AKS, PostgreSQL, Key Vault, Blob, DFS and Table resolution for platform and runner networks; runner zones include mirrored lake/vault records'
+        description 'Key Vault, PostgreSQL, Blob, DFS and Table zones for the platform VNet. The runner VNet resolves PostgreSQL, DFS, Table and the AKS API, and holds mirror records for the ETL vault and lake Blob.'
       }
     }
     etl = group 'ETL - production workloads' {
-      description 'Owns AKS, PostgreSQL, application registry, secrets, data storage and existing alerts'
+      description 'OpenTofu root etl: AKS, PostgreSQL, data storage, secrets, the container registry, one identity per pipeline application with its grants, and alerts'
       aks = system 'Private AKS' {
         icon azure:kubernetes-services
-        description 'Private API, Entra RBAC and workload identity. System pool: 1 node; Dagster pool: 1-3; run pool: 0-3. Compute follows the power schedule.'
+        description 'The Dagster runtime. Private API, Entra RBAC without local accounts, workload identity and network policy. System pool: 2 nodes; Dagster pool: 1-3; codeworker pool: 0-3. Compute follows the power schedule.'
       }
       postgres = storage 'Dagster PostgreSQL' {
         icon tech:postgresql
-        description 'PostgreSQL 16 Flexible Server for Dagster metadata; delegated private subnet, 14-day backups, no HA or geo-redundant backup configured'
+        description 'PostgreSQL 16 Flexible Server holding only Dagster run metadata. Delegated private subnet, Entra-only sign-in, 30-day backups, no high availability or geo-redundant backup.'
       }
       lake = storage 'Production data storage' {
         icon azure:storage-accounts
-        description 'One LRS storage account: ADLS Gen2 files and native Azure Tables; Entra authentication, private endpoints and explicit public access exceptions'
+        description 'One LRS storage account with ADLS Gen2 and native Tables. Entra-only access, private endpoints, a default-deny firewall that admits approved operator addresses and the Fabric workspaces, and 30-day soft delete.'
         files = storage 'ADLS Gen2' {
-          description 'raw, curated and shared filesystems. Parquet snapshots and Delta publications. Runtime writes and Fabric reads are account-wide grants.'
+          description 'raw, curated and shared filesystems. Each application reaches only its declared directories through conditional role assignments. Fabric workspace identities and the engineering group read.'
         }
         tables = storage 'Azure Tables' {
-          description 'SdbDutyState and SdbNachtdienstAuth; separate private Table endpoint and per-table runtime contributor grants'
+          description 'SdbDutyState and SdbNachtdienstAuth behind their own private endpoint. Only the SDB production application has a grant.'
         }
       }
       etl_vault = service 'ETL Key Vault' {
         icon azure:key-vaults
-        description 'Runtime credentials, TLS material and the SSO cookie secret; private endpoint and temporary operator IP exceptions'
+        description 'Source-system credentials and the Teams webhook address. Each application reads only its named secrets; the engineering group enters values without read access. Private endpoint plus approved operator addresses.'
       }
       app_registry = storage 'Dagster registry' {
         icon azure:container-registries
-        description 'Basic ACR; authenticated public endpoint; control/user-code images, OCI release/configuration bundles, caches and SBOMs'
+        description 'Basic ACR with an authenticated public endpoint: control and user-code images, release and configuration bundles, build caches and SBOMs'
       }
       monitor = service 'Azure Monitor alerts' {
         icon azure:monitor
-        description 'PostgreSQL metrics and AKS/PostgreSQL resource-health alerts; no centralized application log ingestion is configured'
+        description 'PostgreSQL CPU, memory, storage and connection alerts plus AKS and PostgreSQL resource-health alerts, sent by e-mail. No log ingestion is configured.'
       }
-    }
-    dw = group 'DW compatibility state' {
-      description 'Existing Fabric capacity ID metadata only; no capacity, workspace or administrator lifecycle management'
     }
   }
 
-  core -> network 'Provides runner network and deployment identities'
-  network -> etl 'Provides subnets, peering and DNS'
-  dw -> esdege.fabric 'References existing capacity metadata'
-  core.runners -> network.platform_vnet 'Private VNet peering'
+  core -> network 'Provides the runner network and deployment identities'
+  network -> etl 'Provides subnets, peering and private DNS'
+
+  // Network placement, drawn from the network to the resource it hosts.
+  core.runner_vnet -> core.runners 'Delegated Container Apps subnet'
+  core.runner_vnet -> core.state 'Private endpoint'
+  core.runner_vnet -> core.runner_vault 'Private endpoint'
+  core.runner_vnet -> network.platform_vnet 'Peered in both directions'
+  core.runner_vnet -> network.private_dns 'Resolves the AKS API, PostgreSQL and storage names'
   network.platform_vnet -> network.private_dns 'Resolves private service names'
-  core.runners -> network.private_dns 'Resolves private endpoints and AKS API'
-  etl.aks -> network.platform_vnet 'Runs in system and workload subnets'
-  etl.aks -> etl.app_registry 'Pulls pinned images over authenticated HTTPS'
+  network.platform_vnet -> etl.aks 'System and Dagster node subnets'
+  network.platform_vnet -> etl.postgres 'Delegated PostgreSQL subnet'
+  network.platform_vnet -> etl.lake 'Blob, DFS and Table private endpoints'
+  network.platform_vnet -> etl.etl_vault 'Private endpoint'
+
+  etl.aks -> etl.app_registry 'Pulls digest-pinned images over authenticated HTTPS'
   etl.monitor -> etl.postgres 'Evaluates metric and health signals'
   etl.monitor -> etl.aks 'Evaluates resource health'
-  etl.monitor -> esdege.engineering 'Sends operational alerts'
+  etl.monitor -> esdege.engineering 'E-mails operational alerts'
 }

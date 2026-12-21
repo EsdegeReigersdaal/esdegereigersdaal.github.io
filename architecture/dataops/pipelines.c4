@@ -1,0 +1,44 @@
+// Pipeline applications from dataops-dagster. Each is a package of the single code
+// location; its jobs name a boundary that dataops-infrastructure registers with a
+// namespace, identity, secrets, storage scope and permitted hosts.
+model {
+  extend esdege.azure.platform.etl.aks.runs {
+    sdb = application 'SDB pipelines' {
+      description 'Boundaries sdb-production and sdb-testing. Calculates and realises duty lines in SDB, exports salary mutations, and publishes duty state, night-duty authorisation, administrative reports and the salary import file.'
+    }
+    afas = application 'AFAS pipelines' {
+      description 'Boundary afas. Snapshots four connectors: properties, subscriptions, assets and asset groups. Publishes the last three as current-state Delta tables.'
+    }
+    frank = application 'Everybody Frank pipeline' {
+      description 'Boundary everybody-frank. Lands survey report aggregates behind a blocking schema check and keeps every observed snapshot in a Delta table.'
+    }
+    smartwheels = application 'Smartwheels pipeline' {
+      description 'Boundary smartwheels. Lands one immutable Parquet snapshot of trips per day.'
+    }
+    notifications = application 'Notifications' {
+      description 'Boundary notifications, running in the code namespace. Sends failure alerts by mail and Teams, and mails the salary import file. Its sensors stay stopped until an operator starts them.'
+    }
+  }
+
+  // Sources
+  esdege.azure.platform.etl.aks.runs.sdb -> sources.sdb 'Reads planning data; starts calculation, realisation, exports and reports'
+  esdege.azure.platform.etl.aks.runs.afas -> sources.afas 'Reads full connector snapshots'
+  esdege.azure.platform.etl.aks.runs.frank -> sources.frank 'Reads survey reports'
+  esdege.azure.platform.etl.aks.runs.smartwheels -> sources.smartwheels 'Reads trips'
+
+  // Publications
+  esdege.azure.platform.etl.aks.runs.sdb -> esdege.azure.platform.etl.lake.files 'Writes export files and workbooks to raw; snapshots, Delta tables and the import file to curated'
+  esdege.azure.platform.etl.aks.runs.sdb -> esdege.azure.platform.etl.lake.tables 'Replaces duty state and night-duty authorisation'
+  esdege.azure.platform.etl.aks.runs.afas -> esdege.azure.platform.etl.lake.files 'Lands snapshots in raw; publishes Delta current state to curated'
+  esdege.azure.platform.etl.aks.runs.frank -> esdege.azure.platform.etl.lake.files 'Lands reports in raw; publishes a Delta history to curated'
+  esdege.azure.platform.etl.aks.runs.smartwheels -> esdege.azure.platform.etl.lake.files 'Lands daily snapshots in raw'
+  esdege.azure.platform.etl.aks.runs.notifications -> esdege.azure.platform.etl.lake.files 'Reads the verified salary import file'
+  esdege.azure.platform.etl.aks.runs.notifications -> esdege.m365 'Sends mail through Graph; posts to the Teams channel'
+
+  // Secrets: one relationship per application, because each identity reads only its own.
+  esdege.azure.platform.etl.aks.runs.sdb -> esdege.azure.platform.etl.etl_vault 'Reads only its own named secrets'
+  esdege.azure.platform.etl.aks.runs.afas -> esdege.azure.platform.etl.etl_vault 'Reads only its own named secrets'
+  esdege.azure.platform.etl.aks.runs.frank -> esdege.azure.platform.etl.etl_vault 'Reads only its own named secrets'
+  esdege.azure.platform.etl.aks.runs.smartwheels -> esdege.azure.platform.etl.etl_vault 'Reads only its own named secrets'
+  esdege.azure.platform.etl.aks.runs.notifications -> esdege.azure.platform.etl.etl_vault 'Reads only its own named secrets'
+}
